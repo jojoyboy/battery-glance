@@ -4,7 +4,8 @@ cd "$(dirname "$0")/.."
 version=${1:-0.1.0}
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 app="dist/Battery Glance.app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp Assets/AppIcon.icns "$app/Contents/Resources/"
 sdk=$(xcrun --sdk macosx --show-sdk-path)
 for arch in arm64 x86_64; do
     xcrun swiftc -Osize -warnings-as-errors -sdk "$sdk" -target "$arch-apple-macos13.0" \
@@ -17,6 +18,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <plist version="1.0"><dict>
     <key>CFBundleIdentifier</key><string>com.adityasachdev.BatteryGlance</string>
     <key>CFBundleExecutable</key><string>BatteryGlance</string>
+    <key>CFBundleIconFile</key><string>AppIcon.icns</string>
     <key>CFBundleName</key><string>Battery Glance</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>

@@ -1,6 +1,6 @@
 # Battery Glance
 
-A free native macOS menu-bar app for checking MacBook battery charge, full-charge capacity versus design capacity, cycle count, and battery-side power. The percentage in the menu bar is the current charge. Capacity versus design uses the battery controller's raw full-charge capacity and can differ from macOS Maximum Capacity.
+A free native macOS app with a status window and menu-bar item for checking MacBook battery charge, full-charge capacity versus design capacity, cycle count, and battery-side power. The percentage in the menu bar is the current charge. Capacity versus design uses the battery controller's raw full-charge capacity and can differ from macOS Maximum Capacity.
 
 Download BatteryGlance.zip from [Releases](https://github.com/jojoyboy/battery-glance/releases), unzip it, and move Battery Glance to Applications. The universal build targets macOS 13 and later. Current release builds are ad-hoc signed and may be blocked by Gatekeeper on first launch.
 
