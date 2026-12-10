@@ -1,13 +1,53 @@
 import Foundation
 
-struct MobileBattery: Sendable {
+struct MobileBattery: Codable, Sendable {
+    let identifier: String
     let name: String
+    let kind: String
+    let model: String?
     let connection: String
     let charge: Int?
     let charging: Bool?
     let cycles: Int?
     let maximumCapacity: Int?
     let capacityVsDesign: Double?
+    let manufactureDate: Date?
+    let manufactureDateIsWeek: Bool
+    let telemetry: BatteryTelemetry
+
+    init(identifier: String, name: String, kind: String, model: String?, connection: String, charge: Int?, charging: Bool?,
+         diagnostics: [String: Any] = [:]) {
+        self.identifier = identifier
+        self.name = name
+        self.kind = kind
+        self.model = model
+        self.connection = connection
+        self.charge = charge
+        self.charging = charging
+        let details = diagnostics["BatteryData"] as? [String: Any] ?? [:]
+        func reading(_ key: String) -> NSNumber? {
+            (diagnostics[key] ?? details[key]) as? NSNumber
+        }
+        cycles = (reading("CycleCount")?.intValue).flatMap { $0 >= 0 ? $0 : nil }
+        maximumCapacity = (reading("MaximumCapacityPercent")?.intValue).flatMap { (0...100).contains($0) ? $0 : nil }
+        let full = reading("AppleRawMaxCapacity") ?? reading("NominalChargeCapacity")
+        if let full = full?.doubleValue, let design = reading("DesignCapacity")?.doubleValue, full > 0, design > 0 {
+            capacityVsDesign = full / design
+        } else {
+            capacityVsDesign = nil
+        }
+        telemetry = BatteryTelemetry(diagnostics)
+        let reported = BatteryManufacture.date(in: diagnostics) ?? BatteryManufacture.date(in: details)
+        let estimated = reported == nil ? BatteryManufacture.legacyIPadWeek(
+            serial: (diagnostics["Serial"] ?? details["Serial"]) as? String, model: model
+        ) : nil
+        manufactureDate = reported ?? estimated
+        manufactureDateIsWeek = estimated != nil
+    }
+
+    var hasDiagnostics: Bool {
+        cycles != nil || capacityVsDesign != nil || maximumCapacity != nil || manufactureDate != nil
+    }
 
     var summary: String {
         let level = charge.map { "\($0)% charged" } ?? "Charge unavailable"
@@ -24,6 +64,18 @@ struct MobileBattery: Sendable {
 enum MobileBatteryScan: Sendable {
     case unavailable
     case devices([MobileBattery])
+
+    var batteries: [MobileBattery] {
+        if case .devices(let batteries) = self { return batteries }
+        return []
+    }
+
+    static func merged(primary: Self?, fallback: [MobileBattery]) -> Self {
+        if case .unavailable = primary, fallback.isEmpty { return .unavailable }
+        var result = Dictionary(uniqueKeysWithValues: fallback.map { ($0.identifier.lowercased(), $0) })
+        for battery in primary?.batteries ?? [] { result[battery.identifier.lowercased()] = battery }
+        return .devices(result.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending })
+    }
 
     static func read() -> Self {
         guard let service = MobileDevice() else { return .unavailable }
@@ -124,22 +176,8 @@ private struct MobileDevice {
         let charge = percent(value("BatteryCurrentCapacity"))
         let charging = value("BatteryIsCharging")?.boolValue
         let diagnostics = diagnostics?.read(device) ?? [:]
-        let details = diagnostics["BatteryData"] as? [String: Any] ?? [:]
-        let cycles = (diagnostics["CycleCount"] ?? details["CycleCount"]) as? NSNumber
-        let health = (diagnostics["MaximumCapacityPercent"] ?? details["MaximumCapacityPercent"]) as? NSNumber
-        let full = (diagnostics["AppleRawMaxCapacity"] ?? details["AppleRawMaxCapacity"] ??
-                    diagnostics["NominalChargeCapacity"] ?? details["NominalChargeCapacity"]) as? NSNumber
-        let design = (diagnostics["DesignCapacity"] ?? details["DesignCapacity"]) as? NSNumber
-        let capacityVsDesign: Double?
-        if let full = full?.doubleValue, let design = design?.doubleValue, full > 0, design > 0 {
-            capacityVsDesign = full / design
-        } else {
-            capacityVsDesign = nil
-        }
-        return (id, MobileBattery(name: metadata("DeviceName") ?? kind, connection: connection,
-                                  charge: charge, charging: charging,
-                                  cycles: cycles.flatMap { $0.intValue >= 0 ? $0.intValue : nil },
-                                  maximumCapacity: percent(health), capacityVsDesign: capacityVsDesign))
+        return (id, MobileBattery(identifier: id, name: metadata("DeviceName") ?? kind, kind: kind, model: metadata("ProductType"), connection: connection,
+                                  charge: charge, charging: charging, diagnostics: diagnostics))
     }
 }
 

@@ -1,0 +1,4 @@
+module NativeTLS {
+    header "NativeTLS.h"
+    export *
+}

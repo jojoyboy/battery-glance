@@ -8,8 +8,10 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp Assets/AppIcon.icns "$app/Contents/Resources/"
 sdk=$(xcrun --sdk macosx --show-sdk-path)
 for arch in arm64 x86_64; do
+    xcrun clang -O2 -Wall -Werror -Wno-deprecated-declarations -isysroot "$sdk" \
+        -target "$arch-apple-macos13.0" -c Sources/NativeTLS/NativeTLS.c -o "dist/NativeTLS-$arch.o"
     xcrun swiftc -Osize -warnings-as-errors -sdk "$sdk" -target "$arch-apple-macos13.0" \
-        Sources/*.swift -o "dist/BatteryGlance-$arch"
+        Sources/*.swift -I Sources/NativeTLS "dist/NativeTLS-$arch.o" -framework Security -o "dist/BatteryGlance-$arch"
 done
 lipo -create dist/BatteryGlance-arm64 dist/BatteryGlance-x86_64 -output "$app/Contents/MacOS/BatteryGlance"
 cat > "$app/Contents/Info.plist" <<PLIST

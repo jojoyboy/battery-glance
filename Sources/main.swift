@@ -6,14 +6,45 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
     private let updater = Updater()
+    private enum Appearance: Int, CaseIterable {
+        case system, light, dark
+
+        var title: String {
+            switch self {
+            case .system: return "System"
+            case .light: return "Light"
+            case .dark: return "Dark"
+            }
+        }
+
+        var name: NSAppearance.Name? {
+            switch self {
+            case .system: return nil
+            case .light: return .aqua
+            case .dark: return .darkAqua
+            }
+        }
+    }
+    private var appearance = Appearance(rawValue: UserDefaults.standard.integer(forKey: "appearance")) ?? .system
+    private struct SavedDiagnostics: Codable {
+        let battery: MobileBattery
+        let observed: Date
+    }
+    private var savedDiagnostics: [String: SavedDiagnostics] = {
+        guard let data = UserDefaults.standard.data(forKey: "mobileBatteryDiagnostics"),
+              let saved = try? JSONDecoder().decode([String: SavedDiagnostics].self, from: data) else { return [:] }
+        return saved
+    }()
     private var powerSource: CFRunLoopSource?
     private var deviceScan: Task<Void, Never>?
     private var deviceResult: MobileBatteryScan?
     private weak var deviceMenu: NSMenu?
     private var statusWindow: NSWindow?
-    private weak var deviceLabel: NSTextField?
+    private weak var tabPicker: NSSegmentedControl?
+    private weak var detailPane: NSScrollView?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        applyAppearance()
         status.button?.image = NSImage(systemSymbolName: "battery.75percent", accessibilityDescription: "Battery Glance")
         status.button?.imagePosition = .imageLeading
         status.menu = menu
@@ -44,7 +75,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     }
 
     private func refreshTitle() {
-        status.button?.title = Battery()?.charge.map { " \($0)%" } ?? ""
+        status.button?.title = Battery(includePack: false)?.charge.map { " \($0)%" } ?? ""
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -58,6 +89,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
                 add("Full charge  \(raw) / \(design) mAh")
             }
             if let cycles = battery.number("CycleCount") { add("Cycles  \(cycles)") }
+            if let date = battery.manufactureDate { add("Battery made \(BatteryManufacture.summary(date))") }
             if let power = battery.power { add("Battery power  \(String(format: "%+.1f", power)) W") }
         } else {
             add("Internal battery unavailable")
@@ -77,12 +109,51 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     private func scanDevices() {
         guard deviceScan == nil else { return }
         deviceScan = Task {
-            let result = await Task.detached(priority: .utility) { MobileBatteryScan.read() }.value
-            deviceResult = result
+            enum ScanResult: Sendable {
+                case primary(MobileBatteryScan)
+                case fallback([MobileBattery])
+            }
+            await withTaskGroup(of: ScanResult.self) { group in
+                group.addTask {
+                    let scan = await Task.detached(priority: .utility) { MobileBatteryScan.read() }.value
+                    return .primary(scan)
+                }
+                group.addTask {
+                    let scan = await Task.detached(priority: .utility) { IPv4Battery.read(onlyMissing: true) }.value
+                    return .fallback(scan)
+                }
+                var primary: MobileBatteryScan?
+                var fallback: [MobileBattery] = []
+                for await result in group {
+                    switch result {
+                    case .primary(let scan): primary = scan
+                    case .fallback(let scan): fallback = scan
+                    }
+                    if primary != nil || !fallback.isEmpty {
+                        showDevices(MobileBatteryScan.merged(primary: primary, fallback: fallback))
+                    }
+                }
+            }
             deviceScan = nil
-            if let deviceMenu { populateDevices(deviceMenu, with: result) }
-            deviceLabel?.stringValue = deviceRows(result).joined(separator: "\n")
+            renderSelectedTab()
         }
+    }
+
+    private func showDevices(_ result: MobileBatteryScan) {
+        deviceResult = result
+        let now = Date()
+        let fresh = result.batteries.filter(\.hasDiagnostics)
+        if !fresh.isEmpty {
+            savedDiagnostics = savedDiagnostics.filter { now.timeIntervalSince($0.value.observed) < 30 * 86_400 }
+            for device in fresh {
+                savedDiagnostics[device.identifier.lowercased()] = SavedDiagnostics(battery: device, observed: now)
+            }
+            if let data = try? JSONEncoder().encode(savedDiagnostics) {
+                UserDefaults.standard.set(data, forKey: "mobileBatteryDiagnostics")
+            }
+        }
+        if let deviceMenu { populateDevices(deviceMenu, with: result) }
+        renderSelectedTab()
     }
 
     private func deviceRows(_ result: MobileBatteryScan?) -> [String] {
@@ -100,58 +171,181 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     }
 
     @objc private func showStatus(_ sender: Any?) {
-        let window: NSWindow
-        if let statusWindow {
-            window = statusWindow
-        } else {
-            window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 225),
-                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        if statusWindow == nil {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 600),
+                                  styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
             window.title = "Battery Glance"
             window.isReleasedWhenClosed = false
             window.delegate = self
-            window.contentMinSize = NSSize(width: 370, height: 225)
+            window.contentMinSize = NSSize(width: 535, height: 410)
             window.center()
             statusWindow = window
-        }
 
-        let mac = NSTextField(labelWithString: "This Mac")
-        mac.font = .systemFont(ofSize: 16, weight: .semibold)
-        var readings: [String] = []
-        if let battery = Battery() {
-            if let charge = battery.charge { readings.append("\(charge)% charged") }
-            if let capacity = battery.capacity {
-                readings.append("\(capacity.formatted(.percent.precision(.fractionLength(1)))) capacity vs. design")
-            }
-            if let count = battery.number("CycleCount") { readings.append("\(count) cycles") }
+            let tabs = NSSegmentedControl(labels: ["Mac", "iPhone", "iPad"], trackingMode: .selectOne,
+                                          target: self, action: #selector(selectTab))
+            tabs.selectedSegment = 0
+            tabPicker = tabs
+            let refresh = NSButton(title: "Refresh", target: self, action: #selector(refresh))
+            let updates = NSButton(title: "Check for Updates…", target: self, action: #selector(check))
+            let appearancePicker = NSPopUpButton()
+            appearancePicker.addItems(withTitles: Appearance.allCases.map(\.title))
+            appearancePicker.selectItem(at: appearance.rawValue)
+            appearancePicker.target = self
+            appearancePicker.action = #selector(changeAppearance(_:))
+            appearancePicker.setAccessibilityLabel("Appearance")
+            appearancePicker.toolTip = "Appearance"
+            let controls = NSStackView(views: [tabs, NSView(), appearancePicker, refresh, updates])
+            controls.spacing = 8
+            let scroll = NSScrollView()
+            scroll.hasVerticalScroller = true
+            scroll.scrollerStyle = .overlay
+            scroll.drawsBackground = false
+            detailPane = scroll
+
+            let content = NSView()
+            controls.translatesAutoresizingMaskIntoConstraints = false
+            scroll.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(controls)
+            content.addSubview(scroll)
+            NSLayoutConstraint.activate([
+                controls.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+                controls.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+                controls.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
+                scroll.topAnchor.constraint(equalTo: controls.bottomAnchor, constant: 12),
+                scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+                scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+                scroll.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+            ])
+            window.contentView = content
         }
-        let batteryLabel = NSTextField(wrappingLabelWithString: readings.isEmpty ? "Internal battery unavailable" : readings.joined(separator: " · "))
-        let mobile = NSTextField(labelWithString: "iPhone & iPad")
-        mobile.font = mac.font
-        let details = NSTextField(wrappingLabelWithString: deviceRows(deviceResult).joined(separator: "\n"))
-        deviceLabel = details
-        let refresh = NSButton(title: "Refresh", target: self, action: #selector(showStatus(_:)))
-        let updates = NSButton(title: "Check for Updates…", target: self, action: #selector(check))
-        let controls = NSStackView(views: [refresh, updates])
-        controls.spacing = 8
-        let stack = NSStackView(views: [mac, batteryLabel, mobile, details, controls])
+        NSApp.setActivationPolicy(.regular)
+        statusWindow?.makeKeyAndOrderFront(nil)
+        NSRunningApplication.current.activate(options: [])
+        refresh()
+    }
+
+    @objc private func changeAppearance(_ sender: NSPopUpButton) {
+        guard let selected = Appearance(rawValue: sender.indexOfSelectedItem) else { return }
+        appearance = selected
+        UserDefaults.standard.set(selected.rawValue, forKey: "appearance")
+        applyAppearance()
+    }
+
+    private func applyAppearance() {
+        NSApp.appearance = appearance.name.flatMap { NSAppearance(named: $0) }
+    }
+
+    @objc private func selectTab() { renderSelectedTab() }
+
+    @objc private func refresh() {
+        scanDevices()
+        renderSelectedTab()
+    }
+
+    private func renderSelectedTab() {
+        guard let pane = detailPane, let tab = tabPicker?.selectedSegment else { return }
+        let document = BatteryDetailView()
+        let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 6
-        stack.setCustomSpacing(16, after: batteryLabel)
-        stack.setCustomSpacing(16, after: details)
-        let content = NSView()
+        stack.spacing = 16
+        if tab == 0 {
+            if let battery = Battery() {
+                var rows: [(String, String)] = [("Power state", battery.state)]
+                if let model = battery.model { rows.append(("Model identifier", model)) }
+                if let cycles = battery.number("CycleCount") { rows.append(("Charge cycles", cycles.formatted())) }
+                rows.append(("Battery manufactured", battery.manufactureDate.map(BatteryManufacture.summary) ?? "Unavailable"))
+                rows += battery.telemetry.rows
+                rows.append(("Low Power Mode", ProcessInfo.processInfo.isLowPowerModeEnabled ? "On" : "Off"))
+                stack.addArrangedSubview(card(title: "This Mac", charge: battery.charge, capacity: battery.capacity, rows: rows))
+            } else {
+                stack.addArrangedSubview(NSTextField(labelWithString: "Internal battery unavailable"))
+            }
+        } else {
+            let kind = tab == 1 ? "iPhone" : "iPad"
+            let devices = deviceResult?.batteries.filter { $0.kind == kind } ?? []
+            for battery in devices {
+                var rows = [("Connection", battery.connection)]
+                if let model = battery.model { rows.append(("Model identifier", model)) }
+                if let charging = battery.charging { rows.append(("Charging", charging ? "Yes" : "No")) }
+                let saved = savedDiagnostics[battery.identifier.lowercased()].flatMap {
+                    Date().timeIntervalSince($0.observed) < 30 * 86_400 && !battery.hasDiagnostics ? $0 : nil
+                }
+                let diagnostics = saved?.battery ?? battery
+                if let saved {
+                    rows.append(("Health readings last checked", saved.observed.formatted(date: .abbreviated, time: .shortened)))
+                }
+                if let cycles = diagnostics.cycles { rows.append(("Charge cycles", cycles.formatted())) }
+                if let maximum = diagnostics.maximumCapacity { rows.append(("Device-reported maximum capacity", "\(maximum)%")) }
+                let dateLabel = diagnostics.manufactureDateIsWeek ? "Battery made · estimated week of" : "Battery manufactured"
+                rows.append((dateLabel, diagnostics.manufactureDate.map(BatteryManufacture.summary) ?? "Unavailable"))
+                rows += saved == nil ? battery.telemetry.rows : diagnostics.telemetry.capacityRows
+                stack.addArrangedSubview(card(title: battery.name, charge: battery.charge,
+                                              capacity: diagnostics.capacityVsDesign,
+                                              healthTitle: saved == nil ? "Capacity vs. design" : "Capacity vs. design · last reading",
+                                              rows: rows))
+            }
+            if devices.isEmpty {
+                let message = deviceScan == nil ? "No reachable \(kind). Connect over USB or enable Finder Wi-Fi sync." : "Looking for paired \(kind) devices…"
+                stack.addArrangedSubview(NSTextField(wrappingLabelWithString: message))
+            }
+        }
         stack.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(stack)
+        document.addSubview(stack)
+        pane.documentView = document
+        document.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
-            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 20)
+            document.leadingAnchor.constraint(equalTo: pane.contentView.leadingAnchor),
+            document.topAnchor.constraint(equalTo: pane.contentView.topAnchor),
+            document.widthAnchor.constraint(equalTo: pane.contentView.widthAnchor),
+            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 22),
+            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -22),
+            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 13),
+            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -18)
         ])
-        window.contentView = content
-        NSApp.setActivationPolicy(.regular)
-        window.makeKeyAndOrderFront(nil)
-        NSRunningApplication.current.activate(options: [])
-        scanDevices()
+        for card in stack.arrangedSubviews {
+            card.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+    }
+
+    private func card(title: String, charge: Int?, capacity: Double?, healthTitle: String = "Capacity vs. design", rows: [(String, String)]) -> NSView {
+        let heading = NSTextField(labelWithString: title)
+        heading.font = .systemFont(ofSize: 22, weight: .semibold)
+        let chargeText = charge.map { "\($0)%" } ?? "—"
+        let healthText = capacity.map { $0.formatted(.percent.precision(.fractionLength(1))) } ?? "—"
+        let glance = NSStackView(views: [metric("Current charge", chargeText), metric(healthTitle, healthText)])
+        glance.distribution = .fillEqually
+        let fullRows = rows.map { label, value in
+            let name = NSTextField(labelWithString: label)
+            name.textColor = .secondaryLabelColor
+            let reading = NSTextField(labelWithString: value)
+            reading.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .medium)
+            reading.setContentCompressionResistancePriority(.required, for: .horizontal)
+            return NSStackView(views: [name, NSView(), reading])
+        }
+        let separator = NSBox()
+        separator.boxType = .separator
+        let stack = NSStackView(views: [heading, glance, separator] + fullRows)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.setCustomSpacing(14, after: glance)
+        for row in stack.arrangedSubviews {
+            row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        return stack
+    }
+
+    private func metric(_ title: String, _ value: String) -> NSView {
+        let label = NSTextField(labelWithString: title)
+        label.textColor = .secondaryLabelColor
+        let number = NSTextField(labelWithString: value)
+        number.font = .monospacedDigitSystemFont(ofSize: 29, weight: .semibold)
+        let column = NSStackView(views: [number, label])
+        column.orientation = .vertical
+        column.alignment = .leading
+        column.spacing = 1
+        return column
     }
 
     private func add(_ title: String) {
@@ -163,18 +357,38 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     }
 }
 
-if CommandLine.arguments.contains("--read-devices") {
-    switch MobileBatteryScan.read() {
+private final class BatteryDetailView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+private func printDevice(_ device: MobileBattery) {
+    print(device.summary)
+    if let date = device.manufactureDate {
+        let qualification = device.manufactureDateIsWeek ? "estimated week of " : ""
+        print("  Battery made \(qualification)\(BatteryManufacture.summary(date))")
+    }
+    for (label, value) in device.telemetry.rows { print("  \(label): \(value)") }
+}
+
+if CommandLine.arguments.contains("--read-ipv4-devices") {
+    let devices = IPv4Battery.read()
+    if devices.isEmpty { print("No paired device reachable via the IPv4 fallback") }
+    for device in devices { printDevice(device) }
+} else if CommandLine.arguments.contains("--read-devices") {
+    switch MobileBatteryScan.merged(primary: MobileBatteryScan.read(), fallback: IPv4Battery.read(onlyMissing: true)) {
     case .unavailable: print("MobileDevice framework or required symbols unavailable")
     case .devices(let devices):
         if devices.isEmpty { print("No reachable paired iPhone or iPad") }
-        for device in devices { print(device.summary) }
+        for device in devices { printDevice(device) }
     }
 } else if CommandLine.arguments.contains("--read-battery") {
     if let battery = Battery() {
         print("Charge: \(battery.charge ?? 0)%")
         print("Capacity vs. design: \(battery.capacity?.formatted(.percent.precision(.fractionLength(1))) ?? "unavailable")")
         print("State: \(battery.state)")
+        if let cycles = battery.number("CycleCount") { print("Cycles: \(cycles)") }
+        if let date = battery.manufactureDate { print("Battery made \(BatteryManufacture.summary(date))") }
+        for (label, value) in battery.telemetry.rows { print("\(label): \(value)") }
     } else {
         print("Internal battery unavailable")
     }
