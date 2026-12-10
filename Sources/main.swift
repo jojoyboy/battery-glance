@@ -90,7 +90,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         case nil: return ["Looking for paired devices…"]
         case .unavailable: return ["Device access unavailable on this Mac"]
         case .devices(let devices):
-            return devices.isEmpty ? ["No reachable iPhone or iPad", "Connect and trust this Mac in Finder"] : devices.map(\.summary)
+            return devices.isEmpty ? ["No reachable iPhone or iPad", "Connect and trust this Mac in Finder, or check Local Network access for Wi-Fi."] : devices.map(\.summary)
         }
     }
 

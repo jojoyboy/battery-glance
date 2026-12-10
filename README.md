@@ -11,7 +11,7 @@ Battery readings are local. The app uses power-source notifications to refresh t
 Open **iPhone & iPad** in the menu to see paired devices and their charge and charging state. Cycle count and maximum capacity appear when the device exposes them to macOS. Battery Glance loads Apple's MobileDevice framework on demand and reads devices in the background when the menu opens.
 
 - **USB.** Connect with a data cable, unlock the device, and complete the Trust prompt in Finder and on the device.
-- **Wi-Fi.** With the device connected by cable, select it in Finder, enable **Show this iPhone when on Wi-Fi** or **Show this iPad when on Wi-Fi**, and click **Apply**. Keep the Mac and device on the same network, then unplug the cable. After Finder lists the device wirelessly, reopen the Battery Glance menu.
+- **Wi-Fi.** With the device connected by cable, select it in Finder, enable **Show this iPhone when on Wi-Fi** or **Show this iPad when on Wi-Fi**, and click **Apply**. Keep the Mac and device on the same network, then unplug the cable. If macOS asks for Local Network access, allow it and click **Refresh**. You can also check **System Settings → Privacy & Security → Local Network**. After Finder lists the device wirelessly, reopen the Battery Glance menu.
 
 Device support uses a private macOS framework and can vary by OS version and device. To inspect discovery from Terminal, run the application executable with `--read-devices`.
 

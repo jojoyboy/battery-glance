@@ -25,6 +25,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>$version</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>LSUIElement</key><true/>
+    <key>NSLocalNetworkUsageDescription</key><string>Find your paired iPhone and iPad on Wi-Fi to read their battery status.</string>
+    <key>NSBonjourServices</key><array><string>_apple-mobdev2._tcp</string></array>
     <key>UpdatePublicKey</key><string>$(cat UpdatePublicKey.txt)</string>
 </dict></plist>
 PLIST
