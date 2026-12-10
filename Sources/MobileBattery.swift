@@ -7,13 +7,17 @@ struct MobileBattery: Sendable {
     let charging: Bool?
     let cycles: Int?
     let maximumCapacity: Int?
+    let capacityVsDesign: Double?
 
     var summary: String {
-        let level = charge.map { "\($0)%" } ?? "Charge unavailable"
+        let level = charge.map { "\($0)% charged" } ?? "Charge unavailable"
         let state = charging == true ? " · Charging" : ""
-        let health = maximumCapacity.map { " · \($0)% maximum capacity" } ?? ""
+        let capacity = capacityVsDesign.map {
+            " · \($0.formatted(.percent.precision(.fractionLength(1)))) capacity vs. design"
+        } ?? ""
+        let health = maximumCapacity.map { " · \($0)% reported maximum capacity" } ?? ""
         let cycleCount = cycles.map { " · \($0) cycles" } ?? ""
-        return "\(name) · \(connection) · \(level)\(state)\(health)\(cycleCount)"
+        return "\(name) · \(connection) · \(level)\(state)\(capacity)\(health)\(cycleCount)"
     }
 }
 
@@ -123,10 +127,19 @@ private struct MobileDevice {
         let details = diagnostics["BatteryData"] as? [String: Any] ?? [:]
         let cycles = (diagnostics["CycleCount"] ?? details["CycleCount"]) as? NSNumber
         let health = (diagnostics["MaximumCapacityPercent"] ?? details["MaximumCapacityPercent"]) as? NSNumber
+        let full = (diagnostics["AppleRawMaxCapacity"] ?? details["AppleRawMaxCapacity"] ??
+                    diagnostics["NominalChargeCapacity"] ?? details["NominalChargeCapacity"]) as? NSNumber
+        let design = (diagnostics["DesignCapacity"] ?? details["DesignCapacity"]) as? NSNumber
+        let capacityVsDesign: Double?
+        if let full = full?.doubleValue, let design = design?.doubleValue, full > 0, design > 0 {
+            capacityVsDesign = full / design
+        } else {
+            capacityVsDesign = nil
+        }
         return (id, MobileBattery(name: metadata("DeviceName") ?? kind, connection: connection,
                                   charge: charge, charging: charging,
                                   cycles: cycles.flatMap { $0.intValue >= 0 ? $0.intValue : nil },
-                                  maximumCapacity: percent(health)))
+                                  maximumCapacity: percent(health), capacityVsDesign: capacityVsDesign))
     }
 }
 
