@@ -6,6 +6,15 @@ Download BatteryGlance.zip from [Releases](https://github.com/jojoyboy/battery-g
 
 Battery readings are local. The app uses power-source notifications to refresh the menu-bar percentage and reads details when the menu opens. It checks GitHub at launch and approximately hourly, and asks before installing an update. The installer verifies an Ed25519 signature over the release tag and archive digest before unpacking and replacing the app. Keep the app in a location you can write to for in-app updates.
 
+## iPhone and iPad
+
+Open **iPhone & iPad** in the menu to see paired devices and their charge and charging state. Cycle count and maximum capacity appear when the device exposes them to macOS. Battery Glance loads Apple's MobileDevice framework on demand and reads devices in the background when the menu opens.
+
+- **USB.** Connect with a data cable, unlock the device, and complete the Trust prompt in Finder and on the device.
+- **Wi-Fi.** With the device connected by cable, select it in Finder, enable **Show this iPhone when on Wi-Fi** or **Show this iPad when on Wi-Fi**, and click **Apply**. Keep the Mac and device on the same network, then unplug the cable. After Finder lists the device wirelessly, reopen the Battery Glance menu.
+
+Device support uses a private macOS framework and can vary by OS version and device. To inspect discovery from Terminal, run the application executable with `--read-devices`.
+
 ## Build and release
 
 Run `scripts/build.sh 0.1.0` with Apple's command-line tools installed. The app and ZIP are created in `dist/`. To use a Developer ID signing identity, supply it in `BATTERY_GLANCE_SIGNING_IDENTITY`.

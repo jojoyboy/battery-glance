@@ -7,6 +7,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let menu = NSMenu()
     private let updater = Updater()
     private var powerSource: CFRunLoopSource?
+    private var deviceScan: Task<Void, Never>?
+    private var deviceResult: MobileBatteryScan?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         status.button?.image = NSImage(systemSymbolName: "battery.75percent", accessibilityDescription: "Battery Glance")
@@ -47,8 +49,34 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             add("Internal battery unavailable")
         }
         menu.addItem(.separator())
+        let devices = NSMenu()
+        let deviceItem = menu.addItem(withTitle: "iPhone & iPad", action: nil, keyEquivalent: "")
+        deviceItem.submenu = devices
+        populateDevices(devices, with: deviceResult)
+        if deviceScan == nil {
+            deviceScan = Task {
+                let result = await Task.detached(priority: .utility) { MobileBatteryScan.read() }.value
+                deviceResult = result
+                deviceScan = nil
+                if let submenu = menu.items.first(where: { $0.title == "iPhone & iPad" })?.submenu {
+                    populateDevices(submenu, with: result)
+                }
+            }
+        }
         menu.addItem(withTitle: "Check for Updates…", action: #selector(check), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Quit Battery Glance", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q").target = NSApp
+    }
+
+    private func populateDevices(_ menu: NSMenu, with result: MobileBatteryScan?) {
+        menu.removeAllItems()
+        let rows: [String]
+        switch result {
+        case nil: rows = ["Looking for paired devices…"]
+        case .unavailable: rows = ["Device access unavailable on this Mac"]
+        case .devices(let devices):
+            rows = devices.isEmpty ? ["No reachable iPhone or iPad", "Connect and trust this Mac in Finder"] : devices.map(\.summary)
+        }
+        for row in rows { menu.addItem(withTitle: row, action: nil, keyEquivalent: "") }
     }
 
     private func add(_ title: String) {
@@ -60,7 +88,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 }
 
-if CommandLine.arguments.contains("--read-battery") {
+if CommandLine.arguments.contains("--read-devices") {
+    switch MobileBatteryScan.read() {
+    case .unavailable: print("MobileDevice framework or required symbols unavailable")
+    case .devices(let devices):
+        if devices.isEmpty { print("No reachable paired iPhone or iPad") }
+        for device in devices { print(device.summary) }
+    }
+} else if CommandLine.arguments.contains("--read-battery") {
     if let battery = Battery() {
         print("Charge: \(battery.charge ?? 0)%")
         print("Capacity vs. design: \(battery.capacity?.formatted(.percent.precision(.fractionLength(1))) ?? "unavailable")")
