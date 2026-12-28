@@ -19,16 +19,30 @@ let steady = Discharge.sessions(normal)[0]
 precondition(steady.findings.isEmpty)
 precondition(steady.upper.loss == 2 && steady.lower.loss == 2)
 precondition(abs(steady.measuredWh - 1.76) < 0.01 && abs(steady.indicatedWh - 1.728) < 0.01)
-precondition(steady.report.contains { $0.contains("limited evidence") })
+precondition(steady.assessment.conclusion.contains("consistent with power use"))
 
+let fast = (0...44).map { i in
+    reading(i * 20, i < 3 ? 88 - i : 85 - (i - 3) / 11)
+}
+let fastUpper = Discharge.sessions(fast)[0]
+precondition(fastUpper.assessment.conclusion.contains("upper range fell faster"))
+let heavyLoad = (0...44).map { i in
+    reading(i * 20, i < 13 ? 89 - i / 3 : 84 - (i - 13) / 11, amps: i < 13 ? -2.2 : -0.6)
+}
+precondition(Discharge.sessions(heavyLoad)[0].assessment.conclusion.contains("Higher power demand"))
+let acGauge = Discharge.sessions([reading(0, 85, source: "AC Power", amps: 0.4),
+                                 reading(20, 79, source: "AC Power", amps: 0.4)])[0]
+precondition(acGauge.assessment.conclusion.contains("without sustained battery draw"))
 let stopped = Discharge.sessions([reading(0, 85, event: .start), reading(20, 84), reading(35, 84, event: .stop)])
 precondition(stopped.count == 1 && stopped[0].lower.seconds == 35)
 let jump = Discharge.sessions([reading(0, 100), reading(20, 85), reading(40, 86)])[0]
 precondition(jump.findings.map(\.kind) == ["Drop", "Energy mismatch", "Rebound"])
 precondition(jump.upper.loss == 14 && jump.lower.seconds == 0)
+precondition(jump.assessment.conclusion.contains("gauge"))
 let sag = Discharge.sessions([reading(0, 87), reading(20, 86, volts: 11.5, nominal: 3400)])[0]
 precondition(sag.findings.map(\.kind) == ["Voltage sag", "Capacity change"])
 
+precondition(sag.assessment.conclusion.contains("voltage sag"))
 let charging = Discharge.sessions([
     reading(0, 90), reading(20, 89), reading(22, 89, event: .plug, source: "AC Power"),
     reading(40, 95, event: .unplug), reading(60, 94)
@@ -47,6 +61,8 @@ precondition(!plugged.findings.contains { $0.kind == "Rebound" })
 let rising = Discharge.sessions([reading(0, 79, source: "AC Power", amps: 0.4),
                                 reading(20, 80, source: "AC Power", amps: 0.4)])[0]
 precondition(rising.findings.isEmpty && rising.ac.averageW! < 0)
+precondition(rising.assessment.conclusion.contains("charging on AC"))
+precondition(plugged.assessment.conclusion.contains("supplied power"))
 let gaps = Discharge.sessions([
     reading(0, 99), reading(20, 98), reading(21, 98, event: .sleep),
     reading(600, 84, event: .wake), reading(620, 83), reading(800, 75),
@@ -59,6 +75,7 @@ let missing = Discharge.sessions([
 ])[0]
 precondition(missing.findings.isEmpty && missing.comparedSeconds == 0 && missing.rawSeconds == 0)
 precondition(missing.upper.seconds == 0 && missing.lower.seconds == 0)
+precondition(missing.assessment.conclusion.contains("Insufficient"))
 let telemetry = BatteryTelemetry(["InstantAmperage": NSNumber(value: UInt64.max - 999),
                                   "Voltage": 12000, "Temperature": 3569])
 precondition(telemetry.current == -1 && telemetry.power == -12 && telemetry.temperature == 35.69)
@@ -77,8 +94,10 @@ for ext in ["csv", "json"] {
     if ext == "json" {
         let export = try JSONSerialization.jsonObject(with: data) as! [String: Any]
         precondition((export["readings"] as! [Any]).count == normal.count * 2)
+        let sessions = export["sessions"] as! [[String: Any]]
+        precondition(sessions[0]["assessment"] != nil)
     } else {
-        precondition(String(decoding: data, as: UTF8.self).contains("Energy is estimated"))
+        precondition(String(decoding: data, as: UTF8.self).contains("consistent with power use"))
     }
 }
 print("Passed normal discharge, drops, rebounds, voltage sag, capacity changes, AC transitions, AC charge loss and charging, missing data, sleep gaps, sensor units and multi-session exports.")

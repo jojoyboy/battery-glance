@@ -372,6 +372,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
             stack.addArrangedSubview(picker)
             let session = archive.sessions[index]
             let samples = session.samples
+            let assessment = session.assessment
+            let title = NSTextField(wrappingLabelWithString: assessment.conclusion)
+            title.font = .systemFont(ofSize: 17, weight: .semibold)
+            stack.addArrangedSubview(title)
+            paragraph(assessment.evidence)
+            paragraph(assessment.uncertainty)
+            paragraph(assessment.nextStep)
             for line in session.report { paragraph(line) }
             for finding in session.findings {
                 paragraph("\(finding.time.formatted(date: .omitted, time: .standard)) · \(finding.kind) · \(finding.detail)")
@@ -488,7 +495,11 @@ if let index = CommandLine.arguments.firstIndex(of: "--export-diagnostics"),
             try archive.export(to: output)
             print(output.path)
         }
-        for session in archive.sessions { print(session.report.joined(separator: "\n")) }
+        for session in archive.sessions {
+            let assessment = session.assessment
+            print([assessment.conclusion, assessment.evidence, assessment.uncertainty, assessment.nextStep].joined(separator: "\n"))
+            print(session.report.joined(separator: "\n"))
+        }
     } catch {
         print(error.localizedDescription)
         exit(1)

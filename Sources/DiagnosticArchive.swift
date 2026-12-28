@@ -33,6 +33,7 @@ struct DiagnosticArchive {
         let ac: DischargeBand?
         let upper: DischargeBand?
         let lower: DischargeBand?
+        let assessment: BatteryAssessment
         let findings: [Finding]
         let report: [String]
     }
@@ -79,7 +80,7 @@ struct DiagnosticArchive {
         let summaries = sessions.map {
             SessionReport(start: $0.samples[0].time, end: $0.samples[$0.samples.count - 1].time,
                           supply: $0.samples[0].supplyLabel, ac: $0.onAC ? $0.ac : nil,
-                          upper: $0.onAC ? nil : $0.upper, lower: $0.onAC ? nil : $0.lower, findings: $0.findings, report: $0.report)
+                          upper: $0.onAC ? nil : $0.upper, lower: $0.onAC ? nil : $0.lower, assessment: $0.assessment, findings: $0.findings, report: $0.report)
         }
         let data: Data
         if url.pathExtension.lowercased() == "csv" {
@@ -104,6 +105,10 @@ struct DiagnosticArchive {
                 row([kind, date.string(from: time)] + Array(repeating: "", count: columns.count - 3) + [message])
             }
             for summary in summaries {
+                let assessment = summary.assessment
+                for line in [assessment.conclusion, assessment.evidence, assessment.uncertainty, assessment.nextStep] {
+                    lines.append(reportRow("assessment", summary.start, line))
+                }
                 for line in summary.report { lines.append(reportRow("report", summary.start, line)) }
                 for f in summary.findings { lines.append(reportRow("finding", f.time, f.kind + " · " + f.detail)) }
             }

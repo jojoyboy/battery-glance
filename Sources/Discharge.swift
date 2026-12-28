@@ -179,17 +179,6 @@ struct Discharge {
             if let rated = samples.last?.adapterRatedW {
                 lines.append("Adapter rating \(rated) W. Battery-side power measures pack flow only.")
             }
-            if ac.loss > 0 {
-                if let watts = ac.averageW, watts > 0 {
-                    lines.append("The battery supplied power while plugged in. Check the adapter, cable and workload if this repeats. The readings alone cannot establish why the Mac drew from the battery.")
-                } else {
-                    lines.append("Charge fell while plugged in. The power readings give limited support for sustained discharge. Check for a change in the capacity estimate or a brief power interruption.")
-                }
-            } else if ac.loss < 0 {
-                lines.append("Charge rose on AC. Negative battery draw indicates energy entering the pack.")
-            } else {
-                lines.append("Displayed charge held steady on AC. The percentage can lag behind changes in pack current.")
-            }
         } else {
             lines = ["100–85% · " + upper.description, "Below 85% · " + lower.description]
         }
@@ -198,8 +187,9 @@ struct Discharge {
                                 measuredWh, indicatedWh, comparedSeconds / 60))
         }
         if rawSeconds > 0 {
-            lines.append(String(format: "Raw charge loss %d mAh versus %.0f mAh integrated from current over %.1f min.",
-                                rawLossMAh, integratedMAh, rawSeconds / 60))
+            let direction = rawLossMAh < 0 ? "gain" : "loss"
+            lines.append(String(format: "Raw charge %@ %d mAh versus %.0f mAh integrated from current over %.1f min.",
+                                direction, abs(rawLossMAh), rawLossMAh < 0 ? -integratedMAh : integratedMAh, rawSeconds / 60))
         }
         if repeats > 0 {
             lines.append("\(repeats) of \(samples.count - 1) intervals repeated voltage, current and raw charge. Sensor refresh timing limits energy estimates.")
@@ -207,25 +197,8 @@ struct Discharge {
         if let correlation {
             lines.append(String(format: "CPU load and draw correlation r = %.2f across %d intervals. Display, GPU and peripherals also use power.", correlation, cpuPowerPairs.count))
         }
-        if !onAC && comparedSeconds >= 120 && indicatedWh > measuredWh * 1.5 && indicatedWh - measuredWh > 0.35 {
-            lines.append("Indicated loss exceeded the energy estimate over several minutes. Check for repeated jumps at similar draw before attributing this to the gauge.")
-        }
         if onAC {
             lines.append("Positive watts mean discharge. Negative watts mean charging. AC readings are excluded from the unplugged comparison.")
-        } else if upper.loss < 2 || lower.loss < 2 {
-            lines.append("Too little coverage to compare the two ranges. Record a normal session starting near 100% and continuing below 85%.")
-        } else if let top = upper.minutesPerPoint, let bottom = lower.minutesPerPoint,
-                  let high = upper.averageW, let low = lower.averageW, top < bottom * 0.7 {
-            lines.append(high > low * 1.3 ? "Higher draw near full charge could explain the faster decline. Compare sessions with similar workloads." :
-                            "The upper range fell faster at similar or lower draw. Gauge adjustment or reduced usable capacity is plausible. Check whether this repeats.")
-        } else {
-            lines.append("This session gives limited evidence for a faster decline near full charge. Compare other sessions at similar power.")
-        }
-        if findings.contains(where: { $0.kind == "Energy mismatch" || $0.kind == "Rebound" }) {
-            lines.append("A jump or rebound without matching energy use suggests a gauge correction. Short power spikes between samples can also explain a mismatch.")
-        }
-        if findings.contains(where: { $0.kind == "Voltage sag" }) {
-            lines.append("Voltage fell at similar current. Repeated sag or unexpected shutdowns warrant a battery service assessment.")
         }
         if let first = samples.first?.rawFullMAh, let end = samples.last?.rawFullMAh, first != end {
             lines.append("The raw full-charge estimate moved from \(first) to \(end) mAh during this segment.")
