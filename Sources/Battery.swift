@@ -25,7 +25,7 @@ struct Battery {
 
     func number(_ key: String) -> Int? {
         let batteryData = properties["BatteryData"] as? [String: Any]
-        return ((properties[key] ?? batteryData?[key]) as? NSNumber)?.intValue
+        return ((properties[key] ?? batteryData?[key] ?? pack[key]) as? NSNumber)?.intValue
     }
 
     var charge: Int? {

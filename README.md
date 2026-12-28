@@ -6,6 +6,18 @@ Download BatteryGlance.zip from [Releases](https://github.com/jojoyboy/battery-g
 
 Use the Appearance menu in the window to follow the system appearance or choose Light or Dark. Battery readings are local. The app uses power-source notifications to refresh the menu-bar percentage and reads details when the menu opens. It checks GitHub at launch and approximately hourly, and asks before installing an update. The installer verifies an Ed25519 signature over the release tag and archive digest before unpacking and replacing the app. Keep the app in a location you can write to for in-app updates.
 
+## Battery Diagnostics
+
+Open **Diagnostics** in Battery Glance and select **Start recording**. Use the Mac normally. Closing the window keeps recording in the menu bar. Stop from the same tab or quit Battery Glance. The recorder samples every 20 seconds with up to two seconds of timer tolerance on battery power. On AC it waits for changes. It records power and charging transitions and sleep and wake notifications without keeping the Mac awake.
+
+Logs are local JSON Lines files in `~/Library/Application Support/Battery Glance/Diagnostics`. Each recording has its own file. The session picker shows uninterrupted battery segments. Sleep, source changes, gaps over 45 seconds and clock discontinuities break the curve. **Export CSV** and **Export JSON** include readings, events, findings and reports for all recordings. CSV uses a kind column to identify telemetry and report rows. JSON includes individual samples and derived estimates.
+
+The internal battery percentage and power source come from IOKit power sources. The app reads mAh estimates from AppleSmartBattery and its BatteryData dictionaries. Raw remaining, raw full-charge, nominal full-charge and design capacity are separate readings. Estimated remaining mAh is displayed percentage times nominal capacity divided by 100. These estimates and macOS Maximum Capacity can differ. Battery voltage is in mV and signed current in mA. The graph converts them to volts and amps and uses positive watts for discharge. On supported Apple Silicon packs the temperature reading is in hundredths of a degree Celsius. Missing sensors leave gaps. CPU load is the fraction of non-idle system CPU ticks since the previous sample.
+
+Discharge energy is the trapezoidal integral of battery power. Indicated energy uses the displayed percentage loss, starting raw full-charge capacity and mean voltage. The report compares minutes per percentage point, power and CPU above and below 85%. It splits crossings proportionally and uses only intervals with the required readings. A comparison requires at least two points lost in each range. The report flags drops of two or more points per interval, rebounds, voltage falls of at least 0.35 V at similar current, capacity estimate changes of at least 2%, and large energy mismatches. These are screening rules. Rounded percentages, repeated sensor readings and power spikes between samples limit precision.
+
+Run `scripts/test-diagnostics.sh` for the synthetic checks. The same app executable accepts `--record-diagnostics 300` for a five-minute recording and `--export-diagnostics DIRECTORY` to write both formats locally.
+
 ## iPhone and iPad
 
 Open **iPhone & iPad** in the menu to see paired devices and their charge and charging state. When available, capacity versus design uses the device's full-charge capacity divided by its original design capacity. Battery Glance labels the current charge and any device-reported maximum capacity separately. Cycle count also appears when available. Battery Glance loads Apple's MobileDevice framework on demand and reads devices in the background when the menu opens.

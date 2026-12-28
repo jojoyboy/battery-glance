@@ -6,6 +6,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
     private let updater = Updater()
+    private let recorder = DiagnosticRecorder()
+    private var selectedSession: Date?
     private enum Appearance: Int, CaseIterable {
         case system, light, dark
 
@@ -45,6 +47,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         applyAppearance()
+        recorder.changed = { [weak self] in
+            guard let self, self.tabPicker?.selectedSegment == 3 else { return }
+            self.renderSelectedTab()
+        }
         status.button?.image = NSImage(systemSymbolName: "battery.75percent", accessibilityDescription: "Battery Glance")
         status.button?.imagePosition = .imageLeading
         status.menu = menu
@@ -62,6 +68,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         }.tolerance = 300
         showStatus(nil)
         Task { await updater.check() }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        recorder.stop()
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -101,6 +111,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         deviceMenu = devices
         populateDevices(devices, with: deviceResult)
         scanDevices()
+        menu.addItem(withTitle: recorder.running ? "Diagnostics · Recording" : "Battery Diagnostics…",
+                     action: #selector(openDiagnostics), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Open Battery Glance", action: #selector(showStatus(_:)), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Check for Updates…", action: #selector(check), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Quit Battery Glance", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q").target = NSApp
@@ -172,16 +184,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
 
     @objc private func showStatus(_ sender: Any?) {
         if statusWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 600),
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 710, height: 630),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
             window.title = "Battery Glance"
             window.isReleasedWhenClosed = false
             window.delegate = self
-            window.contentMinSize = NSSize(width: 535, height: 410)
+            window.contentMinSize = NSSize(width: 655, height: 410)
             window.center()
             statusWindow = window
 
-            let tabs = NSSegmentedControl(labels: ["Mac", "iPhone", "iPad"], trackingMode: .selectOne,
+            let tabs = NSSegmentedControl(labels: ["Mac", "iPhone", "iPad", "Diagnostics"], trackingMode: .selectOne,
                                           target: self, action: #selector(selectTab))
             tabs.selectedSegment = 0
             tabPicker = tabs
@@ -235,10 +247,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         NSApp.appearance = appearance.name.flatMap { NSAppearance(named: $0) }
     }
 
+    @objc private func openDiagnostics() {
+        showStatus(nil)
+        tabPicker?.selectedSegment = 3
+        renderSelectedTab()
+    }
+
     @objc private func selectTab() { renderSelectedTab() }
 
     @objc private func refresh() {
-        scanDevices()
+        if tabPicker?.selectedSegment != 3 { scanDevices() }
         renderSelectedTab()
     }
 
@@ -249,7 +267,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 16
-        if tab == 0 {
+        if tab == 3 {
+            diagnosticsContent(stack)
+        } else if tab == 0 {
             if let battery = Battery() {
                 var rows: [(String, String)] = [("Power state", battery.state)]
                 if let model = battery.model { rows.append(("Model identifier", model)) }
@@ -305,6 +325,93 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         ])
         for card in stack.arrangedSubviews {
             card.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+    }
+
+    private func diagnosticsContent(_ stack: NSStackView) {
+        let heading = NSTextField(labelWithString: "Battery Diagnostics")
+        heading.font = .systemFont(ofSize: 22, weight: .semibold)
+        stack.addArrangedSubview(heading)
+        let button = NSButton(title: recorder.running ? "Stop recording" : "Start recording",
+                              target: self, action: #selector(toggleRecording))
+        let csv = NSButton(title: "Export CSV…", target: self, action: #selector(exportDiagnostics(_:)))
+        let json = NSButton(title: "Export JSON…", target: self, action: #selector(exportDiagnostics(_:)))
+        json.tag = 1
+        let buttons = NSStackView(views: [button, NSView(), csv, json])
+        stack.addArrangedSubview(buttons)
+        func paragraph(_ string: String) {
+            let label = NSTextField(wrappingLabelWithString: string)
+            label.maximumNumberOfLines = 0
+            stack.addArrangedSubview(label)
+        }
+        if let error = recorder.error { paragraph(error) }
+        let state = recorder.running ? "Recording · Samples every 20 seconds on battery. Closing this window continues recording." :
+            "Record during normal use. Battery Glance saves readings locally and pauses sampling on AC and during sleep."
+        paragraph(state)
+        do {
+            let archive = try DiagnosticArchive(folder: DiagnosticRecorder.folder)
+            csv.isEnabled = !archive.readings.isEmpty
+            json.isEnabled = csv.isEnabled
+            if let last = archive.readings.last {
+                paragraph("Latest · \(last.time.formatted(date: .abbreviated, time: .standard)) · \(last.source ?? "Unknown source") · \(last.percent.map { "\($0)%" } ?? "—")")
+            }
+            guard !archive.sessions.isEmpty else {
+                paragraph("Discharge graphs will appear when the Mac runs on battery.")
+                return
+            }
+            let picker = NSPopUpButton()
+            picker.target = self
+            picker.action = #selector(chooseSession(_:))
+            for session in archive.sessions {
+                let start = session.samples[0].time
+                picker.addItem(withTitle: start.formatted(date: .abbreviated, time: .standard))
+                picker.lastItem?.representedObject = start
+            }
+            let index = archive.sessions.firstIndex { $0.samples[0].time == selectedSession } ?? archive.sessions.count - 1
+            picker.selectItem(at: index)
+            stack.addArrangedSubview(picker)
+            let session = archive.sessions[index]
+            let samples = session.samples
+            for line in session.report { paragraph(line) }
+            for finding in session.findings {
+                paragraph("\(finding.time.formatted(date: .omitted, time: .standard)) · \(finding.kind) · \(finding.detail)")
+            }
+            for line in archive.comparison { paragraph(line) }
+            stack.addArrangedSubview(DiagnosticPlot("Displayed charge (%) · dashed line at 85%", samples: samples,
+                                                    value: { $0.percent.map(Double.init) }, reference: 85))
+            stack.addArrangedSubview(DiagnosticPlot("Voltage (V)", samples: samples, value: { $0.volts }))
+            stack.addArrangedSubview(DiagnosticPlot("Discharge power (W)", samples: samples, value: { $0.drawW }))
+            stack.addArrangedSubview(DiagnosticPlot("Temperature (°C)", samples: samples, value: { $0.celsius }))
+            stack.addArrangedSubview(DiagnosticPlot("Remaining capacity (mAh) · raw solid, estimated dashed", samples: samples,
+                                                    value: { $0.rawMAh.map(Double.init) }, estimate: { $0.estimatedMAh }))
+            stack.addArrangedSubview(DiagnosticPlot("Full-charge capacity (mAh) · raw solid, nominal dashed", samples: samples,
+                                                    value: { $0.rawFullMAh.map(Double.init) }, estimate: { $0.nominalMAh.map(Double.init) }))
+            stack.addArrangedSubview(DiagnosticPlot("CPU load (%)", samples: samples, value: { $0.cpuPercent }))
+        } catch {
+            paragraph(error.localizedDescription)
+        }
+    }
+
+    @objc private func toggleRecording() {
+        if recorder.running { recorder.stop() } else {
+            selectedSession = nil
+            recorder.start()
+        }
+    }
+
+    @objc private func chooseSession(_ sender: NSPopUpButton) {
+        selectedSession = sender.selectedItem?.representedObject as? Date
+        renderSelectedTab()
+    }
+
+    @objc private func exportDiagnostics(_ sender: NSButton) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Battery Diagnostics." + (sender.tag == 1 ? "json" : "csv")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try DiagnosticArchive(folder: DiagnosticRecorder.folder).export(to: url)
+        } catch {
+            NSAlert(error: error).runModal()
         }
     }
 
@@ -370,7 +477,36 @@ private func printDevice(_ device: MobileBattery) {
     for (label, value) in device.telemetry.rows { print("  \(label): \(value)") }
 }
 
-if CommandLine.arguments.contains("--read-ipv4-devices") {
+if let index = CommandLine.arguments.firstIndex(of: "--export-diagnostics"),
+   CommandLine.arguments.indices.contains(index + 1) {
+    do {
+        let directory = URL(fileURLWithPath: CommandLine.arguments[index + 1], isDirectory: true)
+        let archive = try DiagnosticArchive(folder: DiagnosticRecorder.folder)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for format in ["csv", "json"] {
+            let output = directory.appendingPathComponent("Battery Diagnostics." + format)
+            try archive.export(to: output)
+            print(output.path)
+        }
+        for session in archive.sessions { print(session.report.joined(separator: "\n")) }
+    } catch {
+        print(error.localizedDescription)
+        exit(1)
+    }
+} else if let index = CommandLine.arguments.firstIndex(of: "--record-diagnostics"),
+   CommandLine.arguments.indices.contains(index + 1),
+   let duration = Double(CommandLine.arguments[index + 1]), (1...3600).contains(duration) {
+    MainActor.assumeIsolated {
+        let diagnostics = DiagnosticRecorder()
+        diagnostics.start()
+        if diagnostics.running {
+            print("Recording in \(DiagnosticRecorder.folder.path)")
+            RunLoop.main.run(until: Date().addingTimeInterval(duration))
+            diagnostics.stop()
+        }
+        if let error = diagnostics.error { print(error) }
+    }
+} else if CommandLine.arguments.contains("--read-ipv4-devices") {
     let devices = IPv4Battery.read()
     if devices.isEmpty { print("No paired device reachable via the IPv4 fallback") }
     for device in devices { printDevice(device) }
