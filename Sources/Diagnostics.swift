@@ -10,6 +10,8 @@ struct Reading: Codable {
     var event: Event
     let source: String?
     let connected: Bool?
+    var adapterPresent: Bool? = nil
+    var adapterRatedW: Int? = nil
     let charging: Bool?
     let percent: Int?
     let rawMAh: Int?
@@ -24,7 +26,12 @@ struct Reading: Codable {
     var cpuPercent: Double?
     let lowPower: Bool
 
-    var onBattery: Bool { source == "Battery Power" && charging != true && connected != true }
+    var onBattery: Bool { source == "Battery Power" && !onAC && charging != true }
+    var onAC: Bool { source == "AC Power" || adapterPresent == true || connected == true }
+    var supplyLabel: String {
+        if onAC { return charging == true ? "AC · Charging" : "AC · Plugged in" }
+        return onBattery ? "Battery" : "Unknown source"
+    }
     var drawW: Double? {
         guard let amps, let volts else { return nil }
         return -amps * volts
@@ -54,6 +61,8 @@ struct Reading: Codable {
         return Reading(time: Date(), uptime: ProcessInfo.processInfo.systemUptime, event: event,
                        source: supply[kIOPSPowerSourceStateKey] as? String,
                        connected: battery?.properties["ExternalConnected"] as? Bool,
+                       adapterPresent: battery?.properties["AppleRawExternalConnected"] as? Bool,
+                       adapterRatedW: (battery?.properties["AdapterDetails"] as? [String: Any])?["Watts"] as? Int,
                        charging: supply[kIOPSIsChargingKey] as? Bool,
                        percent: percent ?? battery?.charge, rawMAh: telemetry?.remaining,
                        rawFullMAh: full, nominalMAh: telemetry?.nominal, designMAh: telemetry?.design,
@@ -164,8 +173,10 @@ final class DiagnosticRecorder: NSObject {
         guard let output, !sleeping || event == .sleep || event == .stop else { return }
         var reading = Reading.capture(event ?? .sample)
         if let last = previous, event == nil || event == .sample {
-            if last.connected != reading.connected || last.source != reading.source {
-                reading.event = reading.onBattery ? .unplug : .plug
+            if last.connected != reading.connected || last.adapterPresent != reading.adapterPresent || last.source != reading.source {
+                if reading.onBattery { reading.event = .unplug }
+                else if reading.onAC { reading.event = .plug }
+                else { reading.event = .gap }
             } else if last.charging != reading.charging {
                 reading.event = .charging
             } else if event == nil {
@@ -189,7 +200,7 @@ final class DiagnosticRecorder: NSObject {
         previous = reading
         timer?.invalidate()
         timer = nil
-        if reading.onBattery && !sleeping && event != .stop {
+        if !sleeping && event != .stop {
             let next = Timer(timeInterval: 20, target: self, selector: #selector(sample), userInfo: nil, repeats: false)
             next.tolerance = 2
             RunLoop.main.add(next, forMode: .common)

@@ -29,8 +29,10 @@ struct DiagnosticArchive {
     struct SessionReport: Encodable {
         let start: Date
         let end: Date
-        let upper: DischargeBand
-        let lower: DischargeBand
+        let supply: String
+        let ac: DischargeBand?
+        let upper: DischargeBand?
+        let lower: DischargeBand?
         let findings: [Finding]
         let report: [String]
     }
@@ -49,10 +51,11 @@ struct DiagnosticArchive {
     }
 
     var comparison: [String] {
-        let comparable = sessions.filter {
+        let battery = sessions.filter { !$0.onAC }
+        let comparable = battery.filter {
             $0.upper.loss >= 2 && $0.lower.loss >= 2 && $0.upper.averageW != nil && $0.lower.averageW != nil
         }
-        var result = ["\(sessions.count) uninterrupted discharge segments. \(comparable.count) cover both ranges with at least two points lost in each."]
+        var result = ["Battery segments: \(battery.count) · AC segments: \(sessions.count - battery.count). \(comparable.count) cover both ranges with at least two points lost in each."]
         if comparable.isEmpty {
             result.append("A full comparison needs ordinary use from near 100% through 85% and below. Repeat on another day at a similar workload.")
         } else {
@@ -63,8 +66,8 @@ struct DiagnosticArchive {
             }.count
             result.append("\(faster) of \(comparable.count) segments lost points at least 30% faster near full charge without a comparable increase in draw.")
         }
-        if sessions.count > 1 {
-            for session in sessions {
+        if battery.count > 1 {
+            for session in battery {
                 let date = session.samples[0].time.formatted(date: .abbreviated, time: .shortened)
                 result.append("\(date) · 100–85% \(session.upper.description) · Below 85% \(session.lower.description)")
             }
@@ -75,13 +78,14 @@ struct DiagnosticArchive {
     func export(to url: URL) throws {
         let summaries = sessions.map {
             SessionReport(start: $0.samples[0].time, end: $0.samples[$0.samples.count - 1].time,
-                          upper: $0.upper, lower: $0.lower, findings: $0.findings, report: $0.report)
+                          supply: $0.samples[0].supplyLabel, ac: $0.onAC ? $0.ac : nil,
+                          upper: $0.onAC ? nil : $0.upper, lower: $0.onAC ? nil : $0.lower, findings: $0.findings, report: $0.report)
         }
         let data: Data
         if url.pathExtension.lowercased() == "csv" {
             let date = ISO8601DateFormatter()
             date.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            let columns = ["kind", "time", "event", "uptime_s", "source", "external", "charging", "percent",
+            let columns = ["kind", "time", "event", "uptime_s", "source", "external", "adapter_present", "adapter_rated_W", "charging", "percent",
                            "raw_mAh", "estimated_mAh", "raw_full_mAh", "nominal_mAh", "design_mAh", "reserve_mAh",
                            "volts", "amps", "draw_W", "temperature_C", "cycles", "cpu_percent", "low_power", "report"]
             func value<T>(_ item: T?) -> String { item.map { String(describing: $0) } ?? "" }
@@ -91,7 +95,7 @@ struct DiagnosticArchive {
             var lines = [row(columns)]
             for r in readings {
                 lines.append(row(["telemetry", date.string(from: r.time), r.event.rawValue, value(r.uptime),
-                                  value(r.source), value(r.connected), value(r.charging), value(r.percent),
+                                  value(r.source), value(r.connected), value(r.adapterPresent), value(r.adapterRatedW), value(r.charging), value(r.percent),
                                   value(r.rawMAh), value(r.estimatedMAh), value(r.rawFullMAh), value(r.nominalMAh),
                                   value(r.designMAh), value(r.reserveMAh), value(r.volts), value(r.amps), value(r.drawW),
                                   value(r.celsius), value(r.cycles), value(r.cpuPercent), value(r.lowPower), ""]))

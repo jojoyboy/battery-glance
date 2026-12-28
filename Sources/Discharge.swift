@@ -27,7 +27,8 @@ struct DischargeBand: Codable {
 
     var description: String {
         guard seconds > 0 else { return "No comparable samples" }
-        var parts = [String(format: "%.1f min · %+.1f points lost", seconds / 60, loss)]
+        let change = loss < 0 ? "gained" : "lost"
+        var parts = [String(format: "%.1f min · %.1f points %@", seconds / 60, abs(loss), change)]
         if let rate = minutesPerPoint { parts.append(String(format: "%.1f min/point", rate)) }
         if let watts = averageW { parts.append(String(format: "%.1f W", watts)) }
         if let cpu = averageCPU { parts.append(String(format: "%.0f%% CPU", cpu)) }
@@ -43,6 +44,8 @@ struct Finding: Codable {
 
 struct Discharge {
     let samples: [Reading]
+    var onAC: Bool { samples.first?.onAC == true }
+    var ac = DischargeBand()
     var upper = DischargeBand()
     var lower = DischargeBand()
     var findings: [Finding] = []
@@ -59,14 +62,15 @@ struct Discharge {
         var sessions: [Discharge] = []
         var current: [Reading] = []
         for next in log {
-            let endpoint = next.event == .stop && next.onBattery
-            let boundary = (next.event != .sample && !endpoint) || !next.onBattery ||
-                current.last.map { !validInterval($0, next) } == true
+            let available = next.onBattery || next.onAC
+            let endpoint = next.event == .stop && available
+            let boundary = (next.event != .sample && !endpoint) || !available ||
+                current.last.map { !validInterval($0, next) || $0.onAC != next.onAC || $0.charging != next.charging } == true
             if boundary && !current.isEmpty {
                 sessions.append(Discharge(current))
                 current.removeAll()
             }
-            if next.onBattery && next.event != .sleep && (!endpoint || !current.isEmpty) {
+            if available && next.event != .sleep && (!endpoint || !current.isEmpty) {
                 current.append(next)
             }
             if endpoint && !current.isEmpty {
@@ -91,31 +95,38 @@ struct Discharge {
             if let volts = a.volts, let amps = a.amps, let raw = a.rawMAh,
                volts == b.volts, amps == b.amps, raw == b.rawMAh { repeats += 1 }
             let power: Double?
-            if let first = a.drawW, let last = b.drawW, first >= 0, last >= 0 {
+            if let first = a.drawW, let last = b.drawW, onAC || (first >= 0 && last >= 0) {
                 power = (first + last) / 2
                 if let cpu = b.cpuPercent { cpuPowerPairs.append((cpu, (first + last) / 2)) }
             } else {
                 power = nil
             }
             if let first = a.rawMAh, let last = b.rawMAh, let ampsA = a.amps, let ampsB = b.amps,
-               ampsA <= 0, ampsB <= 0 {
+               onAC || (ampsA <= 0 && ampsB <= 0) {
                 rawLossMAh += first - last
                 integratedMAh += -(ampsA + ampsB) / 2 * seconds / 3.6
                 rawSeconds += seconds
             }
             if let start = a.percent, let end = b.percent {
                 let loss = Double(start - end)
+                if onAC {
+                    ac.add(seconds: seconds, loss: loss, power: power, cpu: b.cpuPercent)
+                    if loss > 0 {
+                        let direction = power.map { $0 > 0 ? "battery supplied power" : "no net draw observed" } ?? "power unavailable"
+                        flag(b, "Charge loss on AC", "\(start)% → \(end)% · " + direction)
+                    }
+                }
                 // Split an interval crossing 85% proportionally. A plateau at 85% belongs to the upper band.
                 let fraction = loss == 0 ? (start >= 85 ? 1.0 : 0.0) :
                     min(1, max(0, Double(max(start, end) - 85) / abs(loss)))
-                if fraction > 0 {
+                if !onAC && fraction > 0 {
                     upper.add(seconds: seconds * fraction, loss: loss * fraction, power: power, cpu: b.cpuPercent)
                 }
-                if fraction < 1 {
+                if !onAC && fraction < 1 {
                     lower.add(seconds: seconds * (1 - fraction), loss: loss * (1 - fraction), power: power, cpu: b.cpuPercent)
                 }
                 if loss >= 2 { flag(b, "Drop", "\(start)% → \(end)% in \(Int(seconds.rounded())) s") }
-                if loss <= -1 { flag(b, "Rebound", "\(start)% → \(end)% on battery") }
+                if loss <= -1 && (!onAC || (b.charging == false && (power ?? -1) >= 0)) { flag(b, "Rebound", "\(start)% → \(end)% without charging") }
                 if let power, let full = a.rawFullMAh, let volts = a.volts, let endVolts = b.volts {
                     let expected = loss / 100 * Double(full) / 1000 * (volts + endVolts) / 2
                     let observed = power * seconds / 3600
@@ -159,13 +170,35 @@ struct Discharge {
     }
 
     var report: [String] {
-        var lines = ["100–85% · " + upper.description, "Below 85% · " + lower.description]
-        if comparedSeconds > 0 {
+        var lines: [String]
+        if onAC {
+            lines = [samples[0].supplyLabel + " · " + ac.description]
+            if let watts = ac.averageW {
+                lines.append(String(format: "Estimated net battery flow %.2f Wh over %.1f min at %.1f W.", ac.wattHours, ac.poweredSeconds / 60, watts))
+            }
+            if let rated = samples.last?.adapterRatedW {
+                lines.append("Adapter rating \(rated) W. Battery-side power measures pack flow only.")
+            }
+            if ac.loss > 0 {
+                if let watts = ac.averageW, watts > 0 {
+                    lines.append("The battery supplied power while plugged in. Check the adapter, cable and workload if this repeats. The readings alone cannot establish why the Mac drew from the battery.")
+                } else {
+                    lines.append("Charge fell while plugged in. The power readings give limited support for sustained discharge. Check for a change in the capacity estimate or a brief power interruption.")
+                }
+            } else if ac.loss < 0 {
+                lines.append("Charge rose on AC. Negative battery draw indicates energy entering the pack.")
+            } else {
+                lines.append("Displayed charge held steady on AC. The percentage can lag behind changes in pack current.")
+            }
+        } else {
+            lines = ["100–85% · " + upper.description, "Below 85% · " + lower.description]
+        }
+        if comparedSeconds > 0 && !onAC {
             lines.append(String(format: "%.2f Wh estimated from draw versus %.2f Wh indicated over %.1f min.",
                                 measuredWh, indicatedWh, comparedSeconds / 60))
         }
         if rawSeconds > 0 {
-            lines.append(String(format: "Raw charge fell by %d mAh versus %.0f mAh integrated from current over %.1f min.",
+            lines.append(String(format: "Raw charge loss %d mAh versus %.0f mAh integrated from current over %.1f min.",
                                 rawLossMAh, integratedMAh, rawSeconds / 60))
         }
         if repeats > 0 {
@@ -174,10 +207,12 @@ struct Discharge {
         if let correlation {
             lines.append(String(format: "CPU load and draw correlation r = %.2f across %d intervals. Display, GPU and peripherals also use power.", correlation, cpuPowerPairs.count))
         }
-        if comparedSeconds >= 120 && indicatedWh > measuredWh * 1.5 && indicatedWh - measuredWh > 0.35 {
+        if !onAC && comparedSeconds >= 120 && indicatedWh > measuredWh * 1.5 && indicatedWh - measuredWh > 0.35 {
             lines.append("Indicated loss exceeded the energy estimate over several minutes. Check for repeated jumps at similar draw before attributing this to the gauge.")
         }
-        if upper.loss < 2 || lower.loss < 2 {
+        if onAC {
+            lines.append("Positive watts mean discharge. Negative watts mean charging. AC readings are excluded from the unplugged comparison.")
+        } else if upper.loss < 2 || lower.loss < 2 {
             lines.append("Too little coverage to compare the two ranges. Record a normal session starting near 100% and continuing below 85%.")
         } else if let top = upper.minutesPerPoint, let bottom = lower.minutesPerPoint,
                   let high = upper.averageW, let low = lower.averageW, top < bottom * 0.7 {

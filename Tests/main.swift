@@ -33,7 +33,20 @@ let charging = Discharge.sessions([
     reading(0, 90), reading(20, 89), reading(22, 89, event: .plug, source: "AC Power"),
     reading(40, 95, event: .unplug), reading(60, 94)
 ])
-precondition(charging.count == 2 && charging.allSatisfy { $0.findings.isEmpty && $0.upper.loss == 1 })
+precondition(charging.count == 3 && charging[1].onAC)
+precondition(charging.filter { !$0.onAC }.allSatisfy { $0.findings.isEmpty && $0.upper.loss == 1 })
+let plugged = Discharge.sessions([
+    reading(0, 85, source: "AC Power", amps: 0.4),
+    reading(20, 86, source: "AC Power", amps: 0.4),
+    reading(40, 85, source: "AC Power", amps: -0.6),
+    reading(60, 79, source: "AC Power", amps: -0.6)
+])[0]
+precondition(plugged.ac.loss == 6 && plugged.upper.seconds == 0 && plugged.lower.seconds == 0)
+precondition(plugged.findings.contains { $0.kind == "Charge loss on AC" })
+precondition(!plugged.findings.contains { $0.kind == "Rebound" })
+let rising = Discharge.sessions([reading(0, 79, source: "AC Power", amps: 0.4),
+                                reading(20, 80, source: "AC Power", amps: 0.4)])[0]
+precondition(rising.findings.isEmpty && rising.ac.averageW! < 0)
 let gaps = Discharge.sessions([
     reading(0, 99), reading(20, 98), reading(21, 98, event: .sleep),
     reading(600, 84, event: .wake), reading(620, 83), reading(800, 75),
@@ -68,4 +81,4 @@ for ext in ["csv", "json"] {
         precondition(String(decoding: data, as: UTF8.self).contains("Energy is estimated"))
     }
 }
-print("Passed normal discharge, drops, rebounds, voltage sag, capacity changes, AC transitions, missing data, sleep gaps, sensor units and multi-session exports.")
+print("Passed normal discharge, drops, rebounds, voltage sag, capacity changes, AC transitions, AC charge loss and charging, missing data, sleep gaps, sensor units and multi-session exports.")

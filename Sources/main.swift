@@ -345,8 +345,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
             stack.addArrangedSubview(label)
         }
         if let error = recorder.error { paragraph(error) }
-        let state = recorder.running ? "Recording · Samples every 20 seconds on battery. Closing this window continues recording." :
-            "Record during normal use. Battery Glance saves readings locally and pauses sampling on AC and during sleep."
+        let state = recorder.running ? "Recording · Samples every 20 seconds on battery and AC. Closing this window continues recording." :
+            "Record during normal use. Battery Glance saves readings locally and samples on AC and battery. Recording pauses during sleep."
         paragraph(state)
         do {
             let archive = try DiagnosticArchive(folder: DiagnosticRecorder.folder)
@@ -356,7 +356,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
                 paragraph("Latest · \(last.time.formatted(date: .abbreviated, time: .standard)) · \(last.source ?? "Unknown source") · \(last.percent.map { "\($0)%" } ?? "—")")
             }
             guard !archive.sessions.isEmpty else {
-                paragraph("Discharge graphs will appear when the Mac runs on battery.")
+                paragraph("Graphs appear when Battery Glance receives power readings.")
                 return
             }
             let picker = NSPopUpButton()
@@ -364,7 +364,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
             picker.action = #selector(chooseSession(_:))
             for session in archive.sessions {
                 let start = session.samples[0].time
-                picker.addItem(withTitle: start.formatted(date: .abbreviated, time: .standard))
+                picker.addItem(withTitle: session.samples[0].supplyLabel + " · " + start.formatted(date: .abbreviated, time: .standard))
                 picker.lastItem?.representedObject = start
             }
             let index = archive.sessions.firstIndex { $0.samples[0].time == selectedSession } ?? archive.sessions.count - 1
@@ -380,7 +380,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
             stack.addArrangedSubview(DiagnosticPlot("Displayed charge (%) · dashed line at 85%", samples: samples,
                                                     value: { $0.percent.map(Double.init) }, reference: 85))
             stack.addArrangedSubview(DiagnosticPlot("Voltage (V)", samples: samples, value: { $0.volts }))
-            stack.addArrangedSubview(DiagnosticPlot("Discharge power (W)", samples: samples, value: { $0.drawW }))
+            stack.addArrangedSubview(DiagnosticPlot("Battery draw (W) · negative values indicate charging", samples: samples, value: { $0.drawW }))
             stack.addArrangedSubview(DiagnosticPlot("Temperature (°C)", samples: samples, value: { $0.celsius }))
             stack.addArrangedSubview(DiagnosticPlot("Remaining capacity (mAh) · raw solid, estimated dashed", samples: samples,
                                                     value: { $0.rawMAh.map(Double.init) }, estimate: { $0.estimatedMAh }))
